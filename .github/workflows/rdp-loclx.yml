@@ -1,0 +1,55 @@
+name: Temporary RDP via LocalXpose
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Enable RDP on runner
+        shell: powershell
+        run: |
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: Download LocalXpose (loclx)
+        shell: powershell
+        run: |
+          $zip = "$env:TEMP\loclx.zip"
+          Invoke-WebRequest -Uri "https://api.localxpose.io/api/downloads/loclx-windows-amd64.zip" -OutFile $zip
+          if (!(Test-Path "C:\loclx")) { New-Item -ItemType Directory -Path "C:\loclx" | Out-Null }
+          Expand-Archive $zip -DestinationPath "C:\loclx" -Force
+
+      - name: Authenticate LocalXpose
+        shell: powershell
+        env:
+          ACCESS_TOKEN: ${{ secrets.LOCALXPOSE_ACCESS_TOKEN }}
+        run: |
+          setx ACCESS_TOKEN "$env:ACCESS_TOKEN" | Out-Null
+          $env:ACCESS_TOKEN = "$env:ACCESS_TOKEN"
+          "Logging in with token..."
+          & "C:\loclx\loclx.exe" account login
+
+      - name: Start LocalXpose TCP tunnel for RDP
+        shell: powershell
+        run: |
+          Start-Process -NoNewWindow -FilePath "C:\loclx\loclx.exe" -ArgumentList "tunnel tcp --to 127.0.0.1:3389"
+          Start-Sleep -Seconds 8
+          Write-Host "==== ACTIVE TUNNELS ===="
+          $out = & "C:\loclx\loclx.exe" tunnel list
+          $out | Write-Host
+          # Try to extract host:port and print it cleanly:
+          $m = ($out | Select-String -Pattern '([a-z0-9.-]+\.loclx\.io:\d+)' -AllMatches).Matches
+          if ($m.Count -gt 0) {
+            Write-Host "RDP endpoint: $($m[0].Groups[1].Value)"
+          } else {
+            Write-Host "RDP endpoint not auto-detected. Check the tunnel list above."
+          }
+
+      - name: Keep alive so tunnel stays open
+        shell: powershell
+        run: |
+          Write-Host "RDP tunnel running... Keep this job open while connected."
+          for ($i=0; $i -lt 720; $i++) { Start-Sleep -Seconds 10 }
